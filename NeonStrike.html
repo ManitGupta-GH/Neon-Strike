@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Space Invaders - Final Exam Edition</title>
+    <style>
+        body { margin: 0; background: #01010a; display: flex; justify-content: center; align-items: center; min-height: 100vh; font-family: 'Courier New', monospace; overflow: hidden; user-select: none; }
+        .container { position: relative; }
+        canvas { border: 3px solid #00f3ff; box-shadow: 0 0 30px #00f3ff, inset 0 0 20px #00f3ff; background: #000; image-rendering: pixelated; display: block; cursor: crosshair; }
+        .ui { position: absolute; top: 20px; left: 20px; font-size: 18px; color: #00f3ff; text-shadow: 0 0 10px #00f3ff; z-index: 10; pointer-events: none; }
+        .screen { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); text-align: center; z-index: 20; width: 100%; pointer-events: none; }
+        #startScreen { color: #00f3ff; text-shadow: 0 0 20px #00f3ff; }
+        #gameOver { color: #ff0055; text-shadow: 0 0 20px #ff0055; display: none; }
+        #victory { color: #00ff88; text-shadow: 0 0 20px #00ff88; display: none; }
+        h1 { font-size: 48px; margin: 0 0 10px 0; letter-spacing: 5px; }
+        p { font-size: 18px; margin: 10px 0; }
+        .blink { animation: blinker 1.2s linear infinite; }
+        @keyframes blinker { 50% { opacity: 0; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="ui">
+            <div>LIVES: <span id="lives">3</span></div>
+            <div>LEVEL: <span id="level">1</span></div>
+            <div>SCORE: <span id="score">0</span></div>
+            <div style="color: #ffff00;">WEAPON: Lvl <span id="wep">1</span></div>
+        </div>
+
+        <div class="screen" id="startScreen">
+            <h1>NEON STRIKE</h1>
+            <p class="blink">CLICK or PRESS SPACE TO START</p>
+            <p style="font-size: 14px; color: #ffff00;">LVL 3: SUBJECTS THEN THE PROFESSOR</p>
+        </div>
+
+        <div class="screen" id="gameOver">
+            <h1>SYSTEM OVERRIDE</h1>
+            <p>FINAL SCORE: <span id="finalScore">0</span></p>
+            <p class="blink">PRESS 'R' TO RESTART</p>
+        </div>
+
+        <div class="screen" id="victory">
+            <h1>EXAM PASSED!</h1>
+            <p>YOU DEFEATED THE FINAL BOSS</p>
+            <p class="blink">PRESS 'R' TO PLAY AGAIN</p>
+        </div>
+
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    let gameState = 'start', lives = 3, level = 1, score = 0, weaponLevel = 1, bossPhase = 1;
+    let bullets = [], enemyBullets = [], enemies = [], stars = [], particles = [], powerups = [];
+    let lastShotTime = 0;
+    const FIRE_COOLDOWN = 190;
+
+    let bossWarning = { text: "LOOK IT OUT YOU !!", x: 800, active: false };
+
+    const SHIP_SPRITE = [[0,0,1,0,0],[0,1,1,1,0],[1,1,1,1,1],[1,0,1,0,1]];
+    const ALIEN_SPRITE = [[0,1,0,1,0],[1,1,1,1,1],[0,1,1,1,0],[1,0,1,0,1]];
+    const BOSS_SPRITE = [[0,1,1,1,1,1,1,1,1,0],[1,1,0,1,1,1,1,0,1,1],[1,1,1,1,1,1,1,1,1,1],[0,1,0,1,0,1,0,1,0,1],[1,1,1,1,1,1,1,1,1,1],[1,0,1,0,1,0,1,0,1,0]];
+    const POWERUP_SPRITE = [[1,1,1],[1,0,1],[1,1,1]];
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(freq, type, duration, volume, slide) {
+        try {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.type = type;
+            osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+            if (slide) osc.frequency.exponentialRampToValueAtTime(slide, audioCtx.currentTime + duration);
+            gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+            gain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + duration);
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            osc.start(); osc.stop(audioCtx.currentTime + duration);
+        } catch(e) {}
+    }
+
+    function startBackgroundMusic() {
+        let beat = 0;
+        setInterval(() => {
+            if (gameState === 'playing') {
+                const notes = level >= 3 ? [70, 50, 70, 45] : [110, 82, 110, 73]; 
+                playSound(notes[beat % 4], 'triangle', 0.2, 0.02);
+                beat++;
+            }
+        }, level >= 3 ? 320 : 400); 
+    }
+
+    const sfx = {
+        shoot: () => playSound(600, 'sine', 0.1, 0.04, 300),
+        hit: () => playSound(300, 'triangle', 0.08, 0.03),
+        explode: () => playSound(50, 'sawtooth', 0.5, 0.1, 10),
+        bossSpawn: () => playSound(100, 'square', 1.0, 0.1, 400),
+        powerup: () => playSound(440, 'sine', 0.4, 0.1, 880)
+    };
+
+    function initEnemies() {
+        enemies = [];
+        if (level === 3) {
+            bossPhase = 1;
+            enemies.push({
+                x: 100, y: 80, w: 180, h: 80, alive: true, dir: 3,
+                hp: 50, maxHp: 50, type: 'miniboss', name: 'Data Structure Algo',
+                color: '#00ff88', hitTimer: 0
+            });
+            enemies.push({
+                x: 500, y: 80, w: 180, h: 80, alive: true, dir: -3,
+                hp: 50, maxHp: 50, type: 'miniboss', name: 'System Programming',
+                color: '#00ccff', hitTimer: 0
+            });
+            sfx.bossSpawn();
+        } else {
+            const rows = level + 2; 
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < 8; c++) {
+                    const isElite = Math.random() < 0.2;
+                    enemies.push({
+                        x: 100 + c * 75, y: 60 + r * 55, w: 35, h: 25, alive: true, dir: 1,
+                        hp: isElite ? 10 : 3, maxHp: isElite ? 10 : 3, type: isElite ? 'elite' : 'normal',
+                        color: isElite ? '#ffd700' : '#00f3ff', hitTimer: 0, name: ''
+                    });
+                }
+            }
+        }
+    }
+
+    function spawnFinalBoss() {
+        bossPhase = 2;
+        bossWarning.active = true; 
+        sfx.bossSpawn();
+        enemies.push({
+            x: 200, y: 60, w: 400, h: 180, alive: true, dir: 2.5,
+            hp: 200, maxHp: 200, type: 'finalboss', name: 'BISWAJIT SIR',
+            color: '#ff0044', hitTimer: 0
+        });
+    }
+
+    function shoot() {
+        const now = Date.now();
+        if (now - lastShotTime < FIRE_COOLDOWN) return;
+        lastShotTime = now;
+        sfx.shoot();
+        const cx = player.x + 18;
+        if (weaponLevel === 1) bullets.push({x: cx, y: player.y, s: 12});
+        else if (weaponLevel === 2) bullets.push({x: cx - 12, y: player.y, s: 12}, {x: cx + 12, y: player.y, s: 12});
+        else bullets.push({x: cx - 18, y: player.y, s: 12}, {x: cx, y: player.y - 12, s: 12}, {x: cx + 18, y: player.y, s: 12});
+    }
+
+    const player = { x: 375, y: 520, speed: 8 };
+    const keys = {};
+
+    window.addEventListener('mousedown', () => { if (gameState === 'start') startGame(); });
+    window.addEventListener('keydown', (e) => {
+        if (e.code === 'Space') { e.preventDefault(); if (gameState === 'start') startGame(); }
+        if (e.code === 'KeyR' && (gameState === 'gameOver' || gameState === 'victory')) location.reload();
+        keys[e.code] = true;
+    });
+    window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+    function startGame() {
+        if (gameState !== 'start') return;
+        audioCtx.resume().then(() => {
+            gameState = 'playing';
+            document.getElementById('startScreen').style.display = 'none';
+            initEnemies();
+        });
+    }
+
+    function gameLoop() {
+        ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 800, 600);
+        if (stars.length < 50) stars.push({x: Math.random()*800, y:0, s: Math.random()*3+1});
+        stars.forEach((s, i) => { s.y += s.s; ctx.fillStyle='#222'; ctx.fillRect(s.x, s.y, 1, 1); if(s.y > 600) stars.splice(i,1); });
+
+        if (gameState === 'playing') {
+            if (keys['ArrowLeft'] && player.x > 0) player.x -= player.speed;
+            if (keys['ArrowRight'] && player.x < 760) player.x += player.speed;
+            if (keys['Space']) shoot();
+
+            powerups.forEach((p, i) => {
+                p.y += 2.5;
+                drawSprite(p.x, p.y, 18, 18, '#ffd700', POWERUP_SPRITE, 20, false);
+                if (p.y > player.y && p.x > player.x - 10 && p.x < player.x + 40) {
+                    weaponLevel = Math.min(weaponLevel + 1, 3);
+                    sfx.powerup(); powerups.splice(i, 1);
+                }
+            });
+
+            bullets.forEach((b, bi) => {
+                b.y -= b.s;
+                ctx.fillStyle = '#0ff'; ctx.fillRect(b.x, b.y, 3, 14);
+                enemies.forEach((e, ei) => {
+                    if (e.alive && b.x > e.x && b.x < e.x + e.w && b.y > e.y && b.y < e.y + e.h) {
+                        bullets.splice(bi, 1); sfx.hit();
+                        e.hp -= 1; e.hitTimer = 4;
+                        if (e.hp <= 0) {
+                            e.alive = false; sfx.explode();
+                            score += e.type === 'finalboss' ? 10000 : 500;
+                            if (e.type === 'elite') powerups.push({x: e.x + 8, y: e.y});
+                        }
+                    }
+                });
+            });
+
+            enemies.forEach(e => {
+                if (!e.alive) return;
+                e.x += e.dir;
+                if (e.x > 800 - e.w || e.x < 0) {
+                    e.dir *= -1;
+                    if (e.type === 'normal' || e.type === 'elite') e.y += 30;
+                }
+                if (e.y >= 510) triggerGameOver();
+                if (e.hitTimer > 0) e.hitTimer--;
+
+                const isBoss = e.type === 'miniboss' || e.type === 'finalboss';
+                const sprite = isBoss ? BOSS_SPRITE : ALIEN_SPRITE;
+                drawSprite(e.x, e.y, e.w, e.h, e.color, sprite, isBoss ? 40 : 10, e.hitTimer > 0);
+                
+                if (e.hp < e.maxHp || isBoss) {
+                    if (e.name) {
+                        ctx.fillStyle = e.color; 
+                        ctx.font = e.type === 'finalboss' ? 'bold 22px Courier' : 'bold 14px Courier';
+                        ctx.textAlign = 'center';
+                        ctx.fillText(e.name, e.x + (e.w / 2), e.y - 15);
+                        ctx.textAlign = 'left';
+                    }
+                    ctx.fillStyle = "#300"; ctx.fillRect(e.x, e.y - 8, e.w, 6);
+                    ctx.fillStyle = e.color; ctx.fillRect(e.x, e.y - 8, e.w * (e.hp / e.maxHp), 6);
+                }
+
+                let fireRate = e.type === 'finalboss' ? 0.07 : (e.type === 'miniboss' ? 0.03 : 0.001 * level);
+                if (Math.random() < fireRate) {
+                    enemyBullets.push({x: e.x + e.w/2, y: e.y + e.h});
+                    if (e.type === 'finalboss') {
+                        for(let i=-2; i<=2; i++) enemyBullets.push({x: e.x + e.w/2, y: e.y + e.h, vx: i * 1.5});
+                    }
+                }
+            });
+
+            drawSprite(player.x, player.y, 40, 30, '#00ff00', SHIP_SPRITE, 10, false);
+            
+            enemyBullets.forEach((eb, i) => {
+                eb.y += 5;
+                if (eb.vx) eb.x += eb.vx; 
+                ctx.fillStyle = '#f05'; ctx.fillRect(eb.x, eb.y, 4, 12);
+                if (eb.x > player.x && eb.x < player.x + 40 && eb.y > player.y && eb.y < player.y + 30) {
+                    lives--; enemyBullets.splice(i, 1); sfx.explode();
+                    if (lives <= 0) triggerGameOver();
+                }
+                if (eb.y > 600) enemyBullets.splice(i, 1);
+            });
+
+            // --- UPDATED WARNING TEXT LOGIC ---
+            if (bossWarning.active) {
+                ctx.fillStyle = '#ffff00';
+                ctx.font = 'bold 40px Courier'; // Increased font size
+                ctx.textAlign = 'left';
+                ctx.fillText(bossWarning.text, bossWarning.x, 300); // Moved to vertical center (300)
+                bossWarning.x -= 3; 
+                if (bossWarning.x < -600) bossWarning.active = false; 
+            }
+
+            if (enemies.length > 0 && enemies.every(e => !e.alive)) { 
+                if (level === 3 && bossPhase === 1) {
+                    spawnFinalBoss(); 
+                } else if (level === 3 && bossPhase === 2) {
+                    triggerVictory(); 
+                } else {
+                    level++; initEnemies(); 
+                }
+            }
+        }
+
+        particles.forEach((p, i) => {
+            p.x += p.vx; p.y += p.vy; p.life -= 0.03;
+            ctx.globalAlpha = p.life; ctx.fillStyle = p.c; ctx.fillRect(p.x, p.y, 2, 2);
+            if (p.life <= 0) particles.splice(i, 1);
+        });
+        ctx.globalAlpha = 1.0;
+
+        document.getElementById('lives').textContent = lives;
+        document.getElementById('level').textContent = level;
+        document.getElementById('score').textContent = score;
+        document.getElementById('wep').textContent = weaponLevel;
+        requestAnimationFrame(gameLoop);
+    }
+
+    function triggerGameOver() {
+        if (gameState === 'gameOver') return;
+        gameState = 'gameOver'; playSound(80, 'sawtooth', 1.5, 0.15, 20);
+        document.getElementById('gameOver').style.display = 'block';
+        document.getElementById('finalScore').textContent = score;
+    }
+
+    function triggerVictory() {
+        gameState = 'victory';
+        document.getElementById('victory').style.display = 'block';
+        document.getElementById('finalScore').textContent = score;
+    }
+
+    function drawSprite(x, y, w, h, color, matrix, glow, isHit) {
+        ctx.fillStyle = isHit ? '#fff' : color;
+        ctx.shadowBlur = isHit ? 25 : glow; ctx.shadowColor = ctx.fillStyle;
+        const px = w / matrix[0].length, py = h / matrix.length;
+        for (let r = 0; r < matrix.length; r++) {
+            for (let c = 0; c < matrix[r].length; c++) {
+                if (matrix[r][c]) ctx.fillRect(x + c * px, y + r * py, px, py);
+            }
+        }
+        ctx.shadowBlur = 0;
+    }
+
+    startBackgroundMusic(); 
+    gameLoop();
+</script>
+</body>
+</html>
